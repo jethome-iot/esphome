@@ -10,7 +10,8 @@ import logging
 import os
 from pathlib import Path
 import platform
-from typing import NamedTuple
+from typing import Any, NamedTuple
+from urllib.parse import urlsplit
 
 from esphome.core import EsphomeError
 from esphome.framework_helpers import (
@@ -29,9 +30,55 @@ from esphome.net_retry import fetch_with_retry, http_request
 
 _LOGGER = logging.getLogger(__name__)
 
-_REGISTRY_URL = (
-    "https://api.registry.platformio.org/v3/packages/platformio/tool/{package}"
-)
+_REGISTRY_API = "https://api.registry.platformio.org"
+_REGISTRY_URL = "{origin}/v3/packages/platformio/tool/{package}"
+
+# A PlatformIO registry mirror: its API answers in place of the registry's and
+# rewrites the download URLs in its JSON to itself, so downloads follow
+ENV_REGISTRY_URL = "ESPHOME_PLATFORMIO_REGISTRY_URL"
+
+
+def registry_api_origin() -> str | None:
+    """The mirror's origin from ``ESPHOME_PLATFORMIO_REGISTRY_URL``, or None.
+
+    Only a bare ``scheme://host[:port]``: PlatformIO joins its absolute API
+    paths onto the base, which would silently drop a path prefix.
+    """
+    if not (value := os.environ.get(ENV_REGISTRY_URL, "").strip()):
+        return None
+    parts = urlsplit(value)
+    try:
+        port_ok = parts.port is None or parts.port > 0
+    except ValueError:
+        port_ok = False
+    if (
+        parts.scheme not in ("http", "https")
+        or not parts.hostname
+        or not port_ok
+        or parts.username is not None
+        or parts.path not in ("", "/")
+        or parts.query
+        or parts.fragment
+    ):
+        raise EsphomeError(
+            f"{ENV_REGISTRY_URL} must be a bare origin such as "
+            f"https://registry.example.com:8443, not {value!r}"
+        )
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def new_registry_client() -> Any:
+    """PlatformIO's ``RegistryClient``, on the mirror when one is set."""
+    from platformio.http import HTTPClient
+    from platformio.registry.client import RegistryClient
+
+    if (origin := registry_api_origin()) is None:
+        return RegistryClient()
+    client = RegistryClient.__new__(RegistryClient)
+    # No fallback to the registry's own API hosts: a mirror that is down
+    # fails the build instead of quietly spending the registry's rate limit
+    HTTPClient.__init__(client, [origin])
+    return client
 
 
 class Download(NamedTuple):
@@ -80,7 +127,9 @@ def registry_download(package: str, version: str) -> Download:
     so the prefetch and the install resolve each package once (failures
     are not cached; the install retries them).
     """
-    url = _REGISTRY_URL.format(package=package)
+    url = _REGISTRY_URL.format(
+        origin=registry_api_origin() or _REGISTRY_API, package=package
+    )
 
     def _fetch() -> str:
         resp = http_request("GET", url, timeout=30)

@@ -645,8 +645,8 @@ def _make_registry_client() -> Any:
     elsewhere, not by the PlatformIO registry.
     """
     from platformio.package.manager._registry import PackageManagerRegistryMixin
-    from platformio.registry.client import RegistryClient
 
+    from esphome.platformio.registry import new_registry_client
     from esphome.platformio.runner import ensure_http_cache_dir
 
     ensure_http_cache_dir()
@@ -654,7 +654,7 @@ def _make_registry_client() -> Any:
     class _Registry(PackageManagerRegistryMixin):
         def __init__(self) -> None:
             self.pkg_type = "library"
-            self._registry_client = RegistryClient()
+            self._registry_client = new_registry_client()
             # The probe sleeps ~500 ms per lookup (see runner.patch_registry_private_packages);
             # instance-level so the ESPHome process never patches PlatformIO's class
             self._registry_client.allowed_private_packages = lambda: False
