@@ -127,6 +127,29 @@ def patch_registry_private_packages() -> None:
     RegistryClient.allowed_private_packages = staticmethod(lambda: False)  # type: ignore[method-assign]
 
 
+def patch_registry_endpoints() -> None:
+    """Send PlatformIO's registry traffic to ``ESPHOME_PLATFORMIO_REGISTRY_URL``.
+
+    The API goes to the mirror, and downloads follow the URLs it rewrote.
+    PlatformIO also retries a download lookup on the registry's own download
+    hosts when the first one fails to connect; that list is emptied so a
+    mirror that is down never sends a build to the registry behind it.
+    """
+    from esphome.platformio.registry import registry_api_origin
+
+    if (origin := registry_api_origin()) is None:
+        return
+    from platformio.http import HTTPClient
+    from platformio.registry import mirror
+    from platformio.registry.client import RegistryClient
+
+    def _init(self: Any) -> None:
+        HTTPClient.__init__(self, [origin])
+
+    RegistryClient.__init__ = _init  # type: ignore[method-assign]
+    mirror.__registry_mirror_hosts__ = []
+
+
 _IGNORE_LIB_WARNINGS = "(?:Hash|Update)"
 # Regex patterns matched against each line of PlatformIO output. Lines that
 # match are dropped by RedirectText before they reach the parent process.
@@ -175,6 +198,7 @@ def main() -> int:
     patch_structhash()
     patch_file_downloader()
     patch_registry_private_packages()
+    patch_registry_endpoints()
 
     # Wrap stdout/stderr with RedirectText before PlatformIO runs:
     #
